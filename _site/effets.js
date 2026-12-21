@@ -1,0 +1,717 @@
+/* Vitralium — modules ; signatures : éclaté, rosace sonore, atelier */
+(function () {
+"use strict";
+var D = document, H = D.documentElement, S = window.SITE;
+if (!S || H.hasAttribute("data-lecteur")) return;
+var MOD = window.MODULES || {}, CAP = window.CAPACITES || {}, FAM = window.FAMILLES || [], IC = S.icones, REM = window.REMARQUABLES || [], PAGE = H.getAttribute("data-page") || "";
+var E = window.EFFETS = window.EFFETS || {}, esc = S.esc, reduit = S.reduit, dist2 = S.dist2, charger = S.script, spectreDe = S.spectre, bandesA = S.bandesA;
+function $(id) { return D.getElementById(id); }
+function cede() { return window.scheduler && scheduler.yield ? scheduler.yield() : new Promise(function (r) { setTimeout(r, 0); }); }
+function mmss(t) { t = Math.max(0, Math.floor(t || 0)); var h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = ("0" + t % 60).slice(-2); return h ? h + ":" + ("0" + m).slice(-2) + ":" + s : m + ":" + s; }
+function remarquable() { return IC[REM[Math.floor(Math.random() * REM.length)]] || IC[0]; }
+
+/* État partagé avec le moteur de lumière */
+var etat = E.etat = { son: null, plaque: null, joue: null, bandes: new Float32Array(16), niveau: 0, veille: 0, clic: null };
+etat.courant = function () { return etat.joue || (etat.veille ? etat.plaque : null) || etat.son || etat.plaque; };
+etat.couleurs = function () {
+  var s = etat.courant(), cs = getComputedStyle(H), g = ["--g1", "--g2", "--g3"].map(function (n) { return cs.getPropertyValue(n).trim() || "#808080"; });
+  if (s && (S.lire("cameleon") === "1" || etat.joue)) return [s.c1, s.c2, s.c3 || s.c1];
+  return s ? [g[0], g[1], s.c1] : g; // la palette garde la main ; l'icône regardée teinte une couleur sur trois
+};
+var dernierC = "";
+function majCouleurs() { var c = etat.couleurs(), k = c.join(); if (k !== dernierC) { dernierC = k; c.forEach(function (v, j) { H.style.setProperty("--c" + (j + 1), v); }); } }
+D.addEventListener("ambiance", majCouleurs);
+
+var spectre = E.spectre = { audio: null, son: null, sp: null, bandes: [], trame: -1, images: 0 }, bouclage = 0;
+function suivre(audio, s) {
+  spectre.audio = audio; spectre.son = s; spectre.sp = null; etat.joue = s; majCouleurs();
+  spectreDe(s, function (sp) { if (spectre.son === s) spectre.sp = sp; });
+  if (!bouclage) bouclage = requestAnimationFrame(boucleSpectre);
+}
+/* Platine dans une autre fenêtre : on recalcule ici ses bandes à partir de {morceau, temps, instant} */
+var distant = null;
+function lireDistant() {
+  var v = null; try { v = JSON.parse(S.lire("piste") || "null"); } catch (e) { v = null; }
+  var s = v && S.lire("lecture") === "1" ? S.son(v.sp) : null;
+  if (!s) { distant = null; return; }
+  distant = { s: s, t: +v.t || 0, at: +v.at || Date.now(), sp: distant && distant.s === s ? distant.sp : null };
+  spectreDe(s, function (sp) { if (distant && distant.s === s) distant.sp = sp; });
+  if (!bouclage) bouclage = requestAnimationFrame(boucleSpectre);
+}
+addEventListener("storage", function (e) { if (e.key === "piste" || e.key === "lecture") lireDistant(); });
+E.distant = function () { return distant && { id: distant.s.id, pret: !!distant.sp }; };
+function boucleSpectre() {
+  bouclage = 0;
+  var a = spectre.audio, s = spectre.son, sp = null, t = 0;
+  if (a && !a.paused && !a.ended) { sp = spectre.sp; t = a.currentTime; }
+  else if (distant) { s = distant.s; sp = distant.sp; t = distant.t + (Date.now() - distant.at) / 1000; }
+  else {
+    etat.niveau = 0; etat.bandes.fill(0); H.style.setProperty("--niveau", 0);
+    if (etat.joue) { etat.joue = null; majCouleurs(); }
+    rosace.peindre(); return;
+  }
+  if (etat.joue !== s) { etat.joue = s; majCouleurs(); }
+  if (sp) {
+    spectre.trame = bandesA(sp, t, etat.bandes);
+    var niv = 0, g = 0, ai = 0; for (var j = 0; j < 16; j++) { niv += etat.bandes[j]; if (j < 5) g += etat.bandes[j]; if (j > 10) ai += etat.bandes[j]; }
+    etat.niveau = niv / 16; spectre.bandes = Array.prototype.slice.call(etat.bandes);
+    H.style.setProperty("--niveau", etat.niveau.toFixed(3)); H.style.setProperty("--grave", (g / 5).toFixed(3)); H.style.setProperty("--aigu", (ai / 5).toFixed(3));
+    var dq = D.querySelector(".piste.joue .disque canvas"); if (dq && spectre.images % 3 === 0) S.rosaceSon(dq, s, etat.bandes);
+    rosace.peindre(); spectre.images++;
+  }
+  bouclage = requestAnimationFrame(boucleSpectre);
+}
+function arreterTout(sauf) { D.querySelectorAll("audio").forEach(function (a) { if (a !== sauf && !a.paused) a.pause(); }); }
+
+/* Ondes réelles (SVG, partie jouée découpée par --prog) */
+function onde(el) {
+  if (el._ok) return; el._ok = 1;
+  var p = el.getAttribute("data-pics") || "", v = [];
+  for (var i = 0; i < p.length; i++) v.push(parseInt(p.charAt(i), 36) / 35);
+  var n = v.length || 1, d = "";
+  v.forEach(function (x, k) { var h = Math.max(5, x * 94); d += "M" + (k + 0.2).toFixed(1) + " " + (50 - h / 2).toFixed(1) + "h.6v" + h.toFixed(1) + "h-.6z"; });
+  el.innerHTML = "<svg viewBox=\"0 0 " + n + " 100\" preserveAspectRatio=\"none\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"" + d + "\"/>" +
+    "<path class=\"joue-part\" fill=\"currentColor\" d=\"" + d + "\" style=\"clip-path:inset(0 calc(100% - var(--prog, 0) * 100%) 0 0)\"/></svg>";
+}
+
+/* Carte d'un vitrail (mêmes balises que generer.py) */
+function pieces(n, m) { return n + " " + (m || "pièce") + (n > 1 ? "s" : ""); }
+function mini(a, t, c) { return "<button type=\"button\" class=\"" + (c || "mini") + "\" " + a + ">" + t + "</button>"; }
+function carteIcone(i, k) {
+  return "<article class=\"icone\" id=\"" + i.id + "\" data-i=\"" + i.k + "\" style=\"--c1:" + i.c1 + ";--c2:" + i.c2 + ";--c3:" + i.c3 + ";--i:" + ((k || 0) % 10) + "\">" +
+    "<button type=\"button\" class=\"icone-fig\" data-ouvrir=\"" + i.k + "\" aria-label=\"Ouvrir «\xa0" + esc(i.nom) + "\xa0»\"><img src=\"" + esc(S.src(i)) + "\" alt=\"\" width=\"128\" height=\"128\" loading=\"lazy\" decoding=\"async\"" + (i.ov ? " style=\"object-view-box:inset(" + i.ov + ")\"" : "") + "></button>" +
+    "<h3 class=\"icone-nom\"><a href=\"" + esc(S.lien(i)) + "\" data-ouvrir=\"" + i.k + "\">" + esc(i.nom) + "</a></h3>" +
+    "<p class=\"icone-meta\"><span>n° " + i.num + "</span> ·\xa0<span>" + pieces(i.n) + "</span> ·\xa0<span>" + esc(S.famille(i)) + "</span></p></article>";
+}
+E.carteIcone = carteIcone;
+
+/* Description tirée des mesures */
+function decrire(i) {
+  var c = [i.c1, i.c2, i.c3].map(S.nomCouleur).filter(function (n, k, t) { return t.indexOf(n) === k; });
+  var le = function (n) { return (/^[aeiouyéèh]/i.test(n) ? "l’" : "le ") + n; };
+  var liste = c.map(le), teintes = liste.length > 1 ? liste.slice(0, -1).join(", ") + " et " + liste[liste.length - 1] : liste[0];
+  var vive = i.C < 40 ? "presque gris" : i.C < 90 ? "doux" : i.C < 150 ? "vif" : "très vif", clarte = i.L > 72 ? "clair" : i.L < 45 ? "sombre" : "de clarté moyenne";
+  var verre = i.n - i.np, cous = (i.cousins || []).map(function (k) { return IC[k] ? "«\xa0" + IC[k].nom + "\xa0»" : ""; }).filter(Boolean);
+  return "«\xa0" + i.nom + "\xa0» : un vitrail de " + pieces(i.n) + " — " + pieces(i.np, "plomb") + " et " + pieces(verre) + " de verre —, rangé dans la " +
+    S.strate(i) + ", famille «\xa0" + S.famille(i) + "\xa0». " +
+    (i.nv ? "Son verre : " + teintes + " ; il est " + clarte + " et " + vive : "Aucun verre coloré : tout y est plomb, en " + teintes) + ", et il couvre " + i.cov + " % de son cadre. " +
+    (cous.length ? "Ses plus proches voisins par l’empreinte : " + cous.join(", ") + "." : "");
+}
+E.decrire = decrire;
+
+/* Tracés réels d'un vitrail : paquet de sa baie chargé une fois par <script> (éclaté, atelier) */
+var VP = {};
+function traces(i, cb) {
+  var b = i.st + 1, lu = function () { cb(window.VERRES && window.VERRES[i.k] || null); };
+  if (VP[b] === true) return lu();
+  if (VP[b]) { VP[b].push(lu); return; }
+  VP[b] = [lu];
+  charger(S.R + "_site/verre/b" + b + ".js", function () { var l = VP[b]; VP[b] = true; l.forEach(function (f) { f(); }); });
+}
+E.traces = traces;
+
+/* Visionneuse : fiche d'un vitrail et éclaté */
+var vs = null, vsI = null, vsVue = "vitrail", vsFond = "lumiere";
+var vision = E.visionneuse = { ouvert: false, icone: null, pieces: 0, ouvrir: ouvrirVision };
+function construireVision() {
+  vs = S.dialogue("visionneuse", "vs-titre", "<div class=\"vs-boite\">" + S.FERMER +
+    "<div class=\"vs-visuel\"><div class=\"vs-ecran\" id=\"vs-ecran\"><img id=\"vs-img\" alt=\"\" width=\"320\" height=\"320\"><div class=\"eclate\" id=\"vs-eclate\" aria-hidden=\"true\"></div></div>" +
+    "<div class=\"vs-onglets\" role=\"group\" aria-label=\"Affichage\">" + mini("data-vue=\"vitrail\" aria-pressed=\"true\"", "◈ Vitrail") + mini("data-vue=\"eclate\" aria-pressed=\"false\"", "❖ Éclaté") +
+    mini("data-fond=\"lumiere\" aria-pressed=\"true\"", "Lumière") + mini("data-fond=\"crepuscule\" aria-pressed=\"false\"", "Crépuscule") + "</div>" +
+    "<div class=\"vs-eclat\" id=\"vs-eclat-boite\" hidden><label class=\"champ\">Écartement <input id=\"vs-eclat\" type=\"range\" min=\"0\" max=\"100\" value=\"60\"></label>" +
+    mini("data-calque=\"plomb\" aria-pressed=\"true\"", "Plomb") + mini("data-calque=\"verre\" aria-pressed=\"true\"", "Verre") + "<span class=\"vs-pieces\" id=\"vs-pieces\" aria-live=\"polite\"></span></div>" +
+    "<div class=\"vs-cousins\"><h3>Voisins d’empreinte</h3><ul id=\"vs-cousins\"></ul></div></div>" +
+    "<div class=\"vs-infos\"><p class=\"sur-titre\" id=\"vs-sur\"></p><h2 id=\"vs-titre\" class=\"vs-titre\"></h2><p class=\"vs-origine\" id=\"vs-origine\"></p><ul class=\"puces\" id=\"vs-puces\"></ul>" +
+    "<p class=\"vs-desc\" id=\"vs-desc\"></p><div class=\"vs-actions\" id=\"vs-actions\"></div>" +
+    "<div class=\"vs-nav\">" + mini("data-nav=\"-1\"", "← Précédent") + mini("data-nav=\"1\"", "Suivant →") + "</div></div></div>");
+  vs.addEventListener("click", function (e) {
+    var b = e.target.closest("button, a"); if (!b) return;
+    var i = vsI;
+    if (b.hasAttribute("data-vue")) { vsVue = b.getAttribute("data-vue"); majVue(); return; }
+    if (b.hasAttribute("data-fond")) { vsFond = b.getAttribute("data-fond"); majVue(); return; }
+    if (b.hasAttribute("data-calque")) { var on = b.getAttribute("aria-pressed") !== "true"; b.setAttribute("aria-pressed", String(on)); $("vs-eclate").classList.toggle("sans-" + b.getAttribute("data-calque"), !on); return; }
+    if (b.hasAttribute("data-nav")) { ouvrirVision((i.k + +b.getAttribute("data-nav") + IC.length) % IC.length); return; }
+    if (b.classList.contains("cousin")) { ouvrirVision(+b.getAttribute("data-i")); return; }
+    if (b.id === "vs-theme") { var t = S.themeProche(i.c1), r = b.getBoundingClientRect(); S.ecrire("cameleon", "0"); S.changerAmbiance(t, S.ambianceActive()[1], r.left + r.width / 2, r.top + r.height / 2); S.toast("Thème «\xa0" + window.AMBIANCES.l[t].n + "\xa0»", i.c1); }
+  });
+  $("vs-eclat").addEventListener("input", function () { $("vs-eclate").style.setProperty("--e", this.value); });
+  $("vs-ecran").addEventListener("pointermove", function (e) {
+    if (vsVue !== "eclate" || reduit()) return; var r = this.getBoundingClientRect();
+    this.style.setProperty("--ry", ((e.clientX - r.left) / r.width * 50 - 25).toFixed(1) + "deg"); this.style.setProperty("--rx", (40 - (e.clientY - r.top) / r.height * 30).toFixed(1) + "deg");
+  });
+  vs.addEventListener("keydown", function (e) {
+    if (!e.target.closest("input") && (e.key === "ArrowRight" || e.key === "ArrowLeft") && !e.target.closest(".vs-onglets")) { e.preventDefault(); ouvrirVision((vsI.k + (e.key === "ArrowRight" ? 1 : -1) + IC.length) % IC.length); }
+  });
+  vs.addEventListener("ferme", function () {
+    vision.ouvert = false;
+    if (/^#i\d+$/.test(location.hash)) history.replaceState(null, "", location.pathname + location.search);
+  });
+}
+function majVue() {
+  var ec = $("vs-ecran");
+  ec.setAttribute("data-fond", vsFond); ec.setAttribute("data-vue", vsVue); $("vs-eclat-boite").hidden = vsVue !== "eclate";
+  vs.querySelectorAll("[data-vue], [data-fond]").forEach(function (b) { var v = b.getAttribute("data-vue"); b.setAttribute("aria-pressed", String(v ? v === vsVue : b.getAttribute("data-fond") === vsFond)); });
+  if (vsVue === "eclate" && vsI && $("vs-eclate").getAttribute("data-i") !== String(vsI.k)) eclate(vsI);
+}
+function eclate(i) { // une couche <svg> par tracé : la profondeur vient du rang (sibling-index(), repli --i)
+  var z = $("vs-eclate"); z.textContent = ""; z.setAttribute("data-i", i.k); vision.pieces = 0;
+  $("vs-pieces").textContent = "Chargement des " + pieces(i.n) + "…";
+  traces(i, function (t) {
+    if (!t || vsI !== i) { if (!t) $("vs-pieces").textContent = "Tracés introuvables (verre/b" + (i.st + 1) + ".js)"; return; }
+    var NS = "http://www.w3.org/2000/svg", frag = D.createDocumentFragment(), pl = 0;
+    t[1].forEach(function (pc, k) {
+      var s = D.createElementNS(NS, "svg"), p = D.createElementNS(NS, "path");
+      s.setAttribute("viewBox", t[0]); s.setAttribute("class", "piece " + (pc[2] ? "plomb" : "verre")); s.style.setProperty("--i", k);
+      p.setAttribute("d", pc[0]); p.setAttribute("fill", pc[1]); s.appendChild(p); frag.appendChild(s); pl += pc[2];
+    });
+    z.style.setProperty("--n", t[1].length); z.appendChild(frag); vision.pieces = t[1].length;
+    $("vs-pieces").textContent = pieces(t[1].length) + " ·\xa0" + pieces(pl, "plomb");
+  });
+}
+function ouvrirVision(k, depuis) {
+  var i = S.icone(typeof k === "string" && /^i\d+$/.test(k) ? k : +k); if (!i || i.musique) return;
+  if (!vs) construireVision();
+  vsI = i; vision.icone = i.id; vision.ouvert = true;
+  ["c1", "c2", "c3"].forEach(function (c) { vs.style.setProperty("--" + c, i[c]); });
+  $("vs-sur").textContent = S.strate(i) + " ·\xa0n° " + i.num;
+  $("vs-titre").textContent = i.nom;
+  $("vs-origine").textContent = "Fichier d’origine : " + i.rel;
+  var img = $("vs-img"); img.src = S.src(i); img.alt = i.nom; $("vs-eclate").removeAttribute("data-i"); majVue();
+  var puces = [["n° " + i.num, String(i.num)], [pieces(i.n), String(i.n)], [pieces(i.np, "plomb"), String(i.np)], [S.famille(i), S.famille(i)], ["couvre " + i.cov + " %", i.cov + " %"]].concat(
+    [i.c1, i.c2, i.c3].map(function (c) { return [c, c, c]; }));
+  $("vs-puces").innerHTML = puces.map(function (p) { return "<li><button type=\"button\" data-copier=\"" + esc(p[1]) + "\" aria-label=\"Copier " + esc(p[0]) + "\"" + (p[2] ? " style=\"--p:" + p[2] + "\" class=\"puce-couleur\"" : "") + ">" + esc(p[0]) + "</button></li>"; }).join("");
+  $("vs-actions").innerHTML = mini("data-copier=\"" + esc(i.nom) + "\"", "⧉ Copier le nom") +
+    "<a class=\"bouton bouton-plein\" href=\"" + esc(S.R + "pages/verrier.html#" + i.id) + "\">◈ Composer dans l’atelier</a>" +
+    mini("id=\"vs-theme\"", "◐ En faire mon thème") +
+    "<a class=\"mini\" href=\"" + esc(S.src(i)) + "\" target=\"_blank\" rel=\"noopener\">↗ Le SVG d’origine</a>" +
+    (location.pathname.indexOf(S.lien(i).split("#")[0].split("/").pop()) >= 0 ? "" : "<a class=\"mini\" href=\"" + esc(S.lien(i)) + "\">⊞ Voir dans sa baie</a>");
+  $("vs-desc").textContent = decrire(i);
+  $("vs-cousins").innerHTML = (i.cousins || []).map(function (k) {
+    var c = IC[k]; return c ? "<li>" + mini("data-i=\"" + c.k + "\"", "<img src=\"" + esc(S.src(c)) + "\" alt=\"\" width=\"40\" height=\"40\"><span>" + esc(c.nom) + "<br><small>" + esc(S.famille(c)) + "</small></span>", "cousin") + "</li>" : "";
+  }).join("");
+  var ec = $("vs-ecran"); ec.classList.remove("coulee"); void ec.offsetWidth; if (!reduit()) ec.classList.add("coulee");
+  S.ouvrirDlg(vs, depuis || D.activeElement);
+  if (/^#i\d+$/.test(location.hash) || PAGE === "strate") history.replaceState(null, "", "#" + i.id);
+  etat.son = i; majCouleurs();
+}
+
+/* Mur des vitraux (accueil) */
+var mur = E.mur = { resultats: 0, affiches: 0, etat: { fam: -1, st: -1, q: "", tri: "num", couleur: "#ff7b1c" } };
+function construireMur() {
+  var g = $("mur-grille"); if (!g || !MOD.mur) return;
+  var filtres = D.querySelector(".mur-outils .filtres"), noeuds = {}, liste = [], vue = 120;
+  var voulu = new URLSearchParams(location.search).get("famille");
+  FAM.forEach(function (f, k) { if (f[0] === voulu) mur.etat.fam = k; });
+  filtres.innerHTML = [[-1, "Toutes", IC.length.toLocaleString("fr-FR")]].concat(FAM.map(function (f, k) { return [k, esc(f[1]), IC.filter(function (i) { return i.fam === k; }).length]; }))
+    .map(function (f) { return mini("data-fam=\"" + f[0] + "\" aria-pressed=\"" + (mur.etat.fam === f[0]) + "\"", f[1] + " <small>" + f[2] + "</small>", "filtre"); }).join("");
+  var pip = $("mur-pipette"); if (pip && window.EyeDropper) pip.hidden = false;
+  function noeud(i) { if (!noeuds[i.k]) { var t = D.createElement("template"); t.innerHTML = carteIcone(i, i.k); noeuds[i.k] = t.content.firstChild; } return noeuds[i.k]; }
+  function calculer() {
+    var e = mur.etat, q = S.sansAccent(e.q.trim()), hex = /^#[0-9a-f]{6}$/i.test(q) ? q : null, num = /^(n°\s*)?\d+$/.test(q) ? q.replace(/\D/g, "") : null;
+    liste = IC.filter(function (i) {
+      if (e.fam >= 0 && i.fam !== e.fam) return false;
+      if (e.st >= 0 && i.st !== e.st) return false;
+      if (num) return String(i.num).indexOf(num) === 0;
+      if (q && !hex) return S.sansAccent(i.nom).indexOf(q) >= 0;
+      return true;
+    });
+    var tri = hex ? "couleur" : e.tri, ref = hex || e.couleur;
+    if (tri === "couleur") liste.forEach(function (i) { i._d = Math.min(dist2(i.c1, ref), dist2(i.c2, ref) * 1.3); });
+    liste.sort({
+      num: function (a, b) { return a.k - b.k; }, nom: function (a, b) { return a.nom.localeCompare(b.nom, "fr"); }, clair: function (a, b) { return b.L - a.L; },
+      sombre: function (a, b) { return a.L - b.L; }, vif: function (a, b) { return b.C - a.C; }, plein: function (a, b) { return b.cov - a.cov; }, pieces: function (a, b) { return b.n - a.n; }, couleur: function (a, b) { return a._d - b._d; }
+    }[tri]);
+    mur.resultats = liste.length;
+  }
+  function rendre(flip) {
+    var avant = {};
+    if (flip && !reduit()) [].forEach.call(g.children, function (c) { avant[c.getAttribute("data-i")] = c.getBoundingClientRect(); });
+    var frag = D.createDocumentFragment(), aff = liste.slice(0, vue);
+    aff.forEach(function (i) { frag.appendChild(noeud(i)); });
+    g.textContent = ""; g.appendChild(frag);
+    if (!aff.length) g.innerHTML = "<p class=\"mur-vide\">Aucun vitrail ne répond. Essayez une autre famille, une autre baie ou une couleur.</p>";
+    mur.affiches = aff.length;
+    D.querySelector(".mur-compte").textContent = liste.length + (liste.length > 1 ? " vitraux" : " vitrail") + " ·\xa0" + aff.length + " allumé" + (aff.length > 1 ? "s" : "");
+    $("mur-plus").hidden = aff.length >= liste.length;
+    if (flip && !reduit()) [].forEach.call(g.children, function (c, n) { // FLIP (seulement les 60 premières : au-delà, hors écran)
+      if (n > 60) return;
+      var a = avant[c.getAttribute("data-i")], b = c.getBoundingClientRect();
+      if (a) c.animate([{ transform: "translate(" + (a.left - b.left) + "px," + (a.top - b.top) + "px)" }, { transform: "none" }], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1)" });
+      else c.animate([{ transform: "scale(.86)" }, { transform: "none" }], { duration: 320, easing: "ease-out" });
+    });
+  }
+  function maj(flip) { vue = 120; calculer(); rendre(flip); }
+  mur.maj = maj;
+  D.querySelector(".mur-outils").addEventListener("click", function (e) {
+    var b = e.target.closest("[data-fam]"); if (!b) return;
+    mur.etat.fam = +b.getAttribute("data-fam");
+    b.parentNode.querySelectorAll("button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b)); });
+    maj(true);
+  });
+  var tempo = 0;
+  $("mur-recherche").addEventListener("input", function () { mur.etat.q = this.value; clearTimeout(tempo); tempo = setTimeout(function () { maj(true); }, 140); });
+  $("mur-strate").addEventListener("change", function () { mur.etat.st = +this.value; maj(true); });
+  $("mur-tri").addEventListener("change", function () { mur.etat.tri = this.value; maj(true); });
+  function teinte(c) { mur.etat.couleur = $("mur-couleur").value = c; mur.etat.tri = $("mur-tri").value = "couleur"; maj(true); }
+  $("mur-couleur").addEventListener("input", function () { teinte(this.value); });
+  if (pip) pip.addEventListener("click", function () {
+    new window.EyeDropper().open().then(function (r) { teinte(r.sRGBHex); }, function () { /* annulé */ });
+  });
+  $("mur-plus").addEventListener("click", function () { vue += 120; rendre(false); var c = g.children[vue - 120]; if (c) { var l = c.querySelector("a"); if (l) l.focus(); } });
+  maj(false);
+  if (voulu && mur.etat.fam >= 0) setTimeout(function () { $("mur").scrollIntoView({ behavior: "instant" }); }, 50);
+}
+
+/* Carte des empreintes (ACP) */
+var carte = E.carte = { etoiles: 0, vue: null, icones: 0 };
+function construireCarte() {
+  var cv = $("carte"); if (!cv || !MOD.carte) return;
+  var ctx = cv.getContext("2d"), info = D.querySelector(".carte-info"), W = 0, Hh = 0, vue = { s: 1, x: 0, y: 0 }, survol = null, glisse = null, pointeurs = {}, raf = 0, imgs = {};
+  carte.etoiles = IC.length; carte.vue = vue;
+  var X = IC.map(function (i) { return (i.x - 500) / 500; }), Y = IC.map(function (i) { return (i.y - 500) / 500; });
+  function cadrer() { // boîte des points, marge 8 %
+    var a = Math.min.apply(0, X), b = Math.max.apply(0, X), c = Math.min.apply(0, Y), d = Math.max.apply(0, Y);
+    vue.x = -(a + b) / 2; vue.y = -(c + d) / 2; carte.base = vue.s = Math.min(W / (b - a), Hh / (d - c)) * 0.84 / Math.min(W, Hh) / 0.46 || 0.95;
+  }
+  function disque(x, y, r, c) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill(); }
+  function k0() { return Math.min(W, Hh) * 0.46 * vue.s; }
+  function px(n) { return W / 2 + (X[n] + vue.x) * k0(); }
+  function py(n) { return Hh / 2 - (Y[n] + vue.y) * k0(); }
+  function taille() { var r = Math.min(devicePixelRatio || 1, 1.5); W = cv.clientWidth; Hh = cv.clientHeight; cv.width = W * r; cv.height = Hh * r; ctx.setTransform(r, 0, 0, r, 0, 0); demander(); }
+  function demander() { if (!raf) raf = requestAnimationFrame(peindre); }
+  function image(i) { var m = imgs[i.k]; if (!m) { m = imgs[i.k] = new Image(); m.onload = demander; m.src = S.src(i); } return m.complete && m.naturalWidth ? m : null; }
+  function peindre() {
+    raf = 0; ctx.fillStyle = "#1a0a14"; ctx.fillRect(0, 0, W, Hh);
+    var taille_ = Math.min(56, k0() * 0.012), visibles = [], n, x, y;
+    for (n = 0; n < IC.length; n++) { x = px(n); y = py(n); if (x > -30 && y > -30 && x < W + 30 && y < Hh + 30) visibles.push(n); }
+    var icones = taille_ >= 14 && visibles.length <= 900; carte.icones = 0;
+    visibles.forEach(function (n) {
+      var i = IC[n], x = px(n), y = py(n);
+      if (icones) { var m = image(i); if (m) { var t = taille_; disque(x, y, t * 0.62, "#fff4e6"); ctx.drawImage(m, x - t / 2, y - t / 2, t, t); carte.icones++; return; } } // une lumière derrière chaque vitrail : le plomb noir reste visible
+      disque(x, y, 6, "#fff4e680"); disque(x, y, 5, "#1a0a14"); disque(x, y, 3.5, i.c1); // verre, plomb, liseré
+    });
+    var hl = survol;
+    if (hl) { var p = [px(hl.k), py(hl.k)]; ctx.strokeStyle = "#ffd27a"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p[0], p[1], Math.max(9, taille_ * 0.7), 0, 6.2832); ctx.stroke();
+      ctx.globalAlpha = 0.7; hl.cousins.forEach(function (j) { ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(px(j), py(j)); ctx.stroke(); }); ctx.globalAlpha = 1; }
+  }
+  function proche(e) {
+    var r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, best = null, bd = 12;
+    for (var n = 0; n < IC.length; n++) { var d = Math.hypot(px(n) - x, py(n) - y); if (d < bd) { bd = d; best = IC[n]; } }
+    return best;
+  }
+  cv.addEventListener("pointerdown", function (e) { pointeurs[e.pointerId] = [e.clientX, e.clientY]; glisse = { x: e.clientX, y: e.clientY, bouge: 0 }; cv.setPointerCapture(e.pointerId); cv.classList.add("glisse"); });
+  cv.addEventListener("pointermove", function (e) {
+    var ids = Object.keys(pointeurs);
+    if (ids.length === 2 && pointeurs[e.pointerId]) { // pincement
+      var a = pointeurs[ids[0]], b = pointeurs[ids[1]], d0 = Math.hypot(a[0] - b[0], a[1] - b[1]); pointeurs[e.pointerId] = [e.clientX, e.clientY];
+      var d1 = Math.hypot(pointeurs[ids[0]][0] - pointeurs[ids[1]][0], pointeurs[ids[0]][1] - pointeurs[ids[1]][1]); if (d0) zoomer(d1 / d0); return;
+    }
+    if (glisse && pointeurs[e.pointerId]) {
+      var k = k0(); vue.x += (e.clientX - glisse.x) / k; vue.y -= (e.clientY - glisse.y) / k;
+      glisse.bouge += Math.abs(e.clientX - glisse.x) + Math.abs(e.clientY - glisse.y); glisse.x = e.clientX; glisse.y = e.clientY; pointeurs[e.pointerId] = [e.clientX, e.clientY]; demander(); return;
+    }
+    var s = proche(e); if (s !== survol) { survol = s; cv.setAttribute("data-i", s ? s.k : ""); info.textContent = s ? s.nom + " ·\xa0n° " + s.num + " ·\xa0" + pieces(s.n) + " ·\xa0" + S.famille(s) : ""; if (s) { etat.son = s; majCouleurs(); } demander(); }
+  });
+  var tape = false;
+  function fin(e) { delete pointeurs[e.pointerId]; cv.classList.remove("glisse"); tape = !!(glisse && glisse.bouge < 6 && e.type === "pointerup"); glisse = null; }
+  cv.addEventListener("pointerup", fin); cv.addEventListener("pointercancel", fin);
+  // ouverture au « click » (après pointerup) : ouverte au pointerup, la visionneuse modale se refermait aussitôt (clic hors dialogue)
+  cv.addEventListener("click", function (e) { if (!tape) return; tape = false; var s = proche(e); if (s) ouvrirVision(s.k, cv); });
+  function zoomer(f) { vue.s = Math.max(carte.base * 0.6, Math.min(carte.base * 120, vue.s * f)); demander(); }
+  cv.addEventListener("wheel", function (e) { e.preventDefault(); zoomer(e.deltaY < 0 ? 1.18 : 1 / 1.18); }, { passive: false });
+  cv.addEventListener("keydown", function (e) {
+    var pas = 0.1 / vue.s;
+    if (e.key === "+" || e.key === "=") zoomer(1.25); else if (e.key === "-") zoomer(1 / 1.25);
+    else if (/^Arrow/.test(e.key)) { e.preventDefault(); vue.x += e.key === "ArrowLeft" ? pas : e.key === "ArrowRight" ? -pas : 0; vue.y += e.key === "ArrowDown" ? pas : e.key === "ArrowUp" ? -pas : 0; demander(); }
+  });
+  $("carte-zoom-plus").addEventListener("click", function () { zoomer(1.5); });
+  $("carte-zoom-moins").addEventListener("click", function () { zoomer(1 / 1.5); });
+  $("carte-recentrer").addEventListener("click", function () { cadrer(); demander(); });
+  addEventListener("resize", taille); taille(); cadrer(); demander();
+  carte.ouvrir = function (k) { ouvrirVision(k, cv); }; carte.peindre = peindre;
+  carte.zoomer = function (f, x, y) { if (x != null) { vue.x = -x; vue.y = -y; } vue.s = carte.base * f; peindre(); };
+  var boite = $("carte-liste-boite"), l = $("carte-liste");
+  if (boite) boite.addEventListener("toggle", function () { // la même carte au clavier, construite à la demande par tranches
+    if (!boite.open || l.childElementCount) return;
+    (async function () {
+      for (var f = 0; f < FAM.length; f++) {
+        var ss = IC.filter(function (i) { return i.fam === f; }).sort(function (a, b) { return a.x - b.x; });
+        var d = D.createElement("details");
+        d.innerHTML = "<summary>" + esc(FAM[f][1]) + " (" + ss.length + ")</summary><ol>" + ss.map(function (i) { return "<li><a href=\"" + esc(S.lien(i)) + "\" data-ouvrir=\"" + i.k + "\">" + esc(i.nom) + "</a></li>"; }).join("") + "</ol>";
+        l.appendChild(d); await cede();
+      }
+      carte.liste = true;
+    })();
+  });
+}
+
+/* Rosace sonore : 16 secteurs = 16 bandes ; en silence, le pointeur */
+var rosace = E.rosace = { secteurs: 0, images: 0, source: "", peindre: function () {} };
+function construireRosace() {
+  var sv = D.querySelector(".rosace-svg"); if (!sv || !MOD.rosace) return;
+  var secs = [].slice.call(sv.querySelectorAll(".rs-secteur")), vitres = [].slice.call(sv.querySelectorAll(".rs-vitres a")), img = $("oculus-img"), nom = $("oculus-nom");
+  var ang = null, raf = 0;
+  rosace.secteurs = secs.length; rosace.vitres = vitres.length;
+  function poser(v, src) { for (var k = 0; k < secs.length; k++) secs[k].style.setProperty("--v", (+v[k] || 0).toFixed(3)); rosace.source = src; rosace.images++; }
+  function pointeur() {
+    raf = 0; var v = [];
+    for (var k = 0; k < 16; k++) { var d = ang == null ? 9 : Math.abs(((k + 0.5) / 16 * 6.2832 - ang + 9.4248) % 6.2832 - 3.1416); v.push(Math.max(0, 1 - d / 1.1) * 0.75); }
+    poser(v, "pointeur");
+  }
+  rosace.peindre = function () { if (etat.niveau > 0) poser(etat.bandes, "spectre"); else if (!raf) raf = requestAnimationFrame(pointeur); };
+  sv.addEventListener("pointermove", function (e) {
+    var r = sv.getBoundingClientRect(); ang = Math.atan2(e.clientX - r.left - r.width / 2, r.top + r.height / 2 - e.clientY); if (ang < 0) ang += 6.2832;
+    if (etat.niveau <= 0 && !raf) raf = requestAnimationFrame(pointeur);
+  });
+  sv.addEventListener("pointerleave", function () { ang = null; if (etat.niveau <= 0 && !raf) raf = requestAnimationFrame(pointeur); });
+  function montrer(a) { // l'oculus
+    var i = a && S.icone(+a.getAttribute("data-v")); if (!i) return;
+    img.hidden = false; img.src = S.src(i); img.alt = ""; nom.textContent = i.nom; sv.parentNode.style.setProperty("--oc", i.c1); rosace.vitre = i.id;
+  }
+  sv.addEventListener("mouseover", function (e) { var a = e.target.closest("a[data-v]"); if (a) montrer(a); });
+  sv.parentNode.addEventListener("focusin", function (e) { // pas sur le svg : il deviendrait tabulable
+    var a = e.target.closest("a[data-v]"); if (!a) return; montrer(a);
+    if (a.nextSibling && a.matches(":focus-visible")) { a.parentNode.appendChild(a); a.focus({ preventScroll: true }); } // peinte au-dessus
+  });
+  vitres[0].setAttribute("tabindex", "0"); // un seul arrêt de tabulation ; les flèches parcourent les 320 vitres
+  sv.addEventListener("keydown", function (e) {
+    var i = vitres.indexOf(D.activeElement); if (i < 0) return;
+    if (e.key === " ") { e.preventDefault(); ouvrirVision(+vitres[i].getAttribute("data-v"), vitres[i]); return; }
+    var pas = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1, PageDown: 16, PageUp: -16, Home: -i, End: vitres.length - 1 - i }[e.key];
+    if (pas == null) return;
+    e.preventDefault(); var j = (i + pas + vitres.length) % vitres.length;
+    vitres[i].setAttribute("tabindex", "-1"); vitres[j].setAttribute("tabindex", "0"); vitres[j].focus();
+  });
+  montrer(vitres[Math.floor(Math.random() * vitres.length)]); pointeur();
+}
+
+/* Atelier du maître verrier : Path2D des vrais tracés ; la lumière traverse le verre (multiply), le plomb l'arrête. */
+var verrier = E.verrier = { gabarit: "lancette", baies: [], sel: 0, exports: 0, dessins: 0 };
+var GABARITS = { // baies en fractions de la toile 16:9 : [x, y, l, h, forme]
+  lancette: [[0.41, 0.06, 0.18, 0.3, "ogive"], [0.41, 0.36, 0.18, 0.28, "rect"], [0.41, 0.64, 0.18, 0.3, "rect"]],
+  triplet: [[0.2, 0.18, 0.16, 0.38, "ogive"], [0.2, 0.56, 0.16, 0.36, "rect"], [0.42, 0.06, 0.16, 0.44, "ogive"], [0.42, 0.5, 0.16, 0.42, "rect"], [0.64, 0.18, 0.16, 0.38, "ogive"], [0.64, 0.56, 0.16, 0.36, "rect"]],
+  quadrilobe: [[0.42, 0.04, 0.16, 0.29, "cercle"], [0.26, 0.355, 0.16, 0.29, "cercle"], [0.42, 0.355, 0.16, 0.29, "cercle"], [0.58, 0.355, 0.16, 0.29, "cercle"], [0.42, 0.67, 0.16, 0.29, "cercle"]]
+};
+var P2 = {}; // Path2D par vitrail
+function compiler(i, t) { if (!P2[i.k]) { var vb = t[0].split(/\s+/).map(Number); P2[i.k] = { vb: vb, p: t[1].map(function (pc) { return { p: new Path2D(pc[0]), f: pc[1], pl: pc[2] }; }) }; } return P2[i.k]; }
+function forme(ctx, x, y, w, h, f) {
+  ctx.beginPath();
+  if (f === "cercle") { ctx.arc(x + w / 2, y + h / 2, Math.min(w, h) / 2, 0, 6.2832); return; }
+  if (f !== "ogive") { ctx.rect(x, y, w, h); return; }
+  var y0 = y + w * 0.866; // arc brisé équilatéral : centres aux naissances opposées
+  ctx.moveTo(x, y + h); ctx.lineTo(x, y0); ctx.arc(x + w, y0, w, Math.PI, Math.PI * 4 / 3); ctx.arc(x, y0, w, -Math.PI / 3, 0); ctx.lineTo(x + w, y + h); ctx.closePath();
+}
+function dessinerVerriere(ctx, W, Hh, lx, ly) {
+  var g = ctx.createLinearGradient(0, 0, 0, Hh); g.addColorStop(0, "#2a1220"); g.addColorStop(1, "#120610");
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1; ctx.fillStyle = g; ctx.fillRect(0, 0, W, Hh);
+  var L = ctx.createRadialGradient(lx, ly, 0, lx, ly, Math.max(W, Hh) * 0.75);
+  [[0, "#fff4e6"], [0.18, "#ffd27a"], [0.42, "#ff7b1c"], [0.66, "#ff5e62"], [0.86, "#ff8fb8"], [1, "#7a3fa3"]].forEach(function (s) { L.addColorStop(s[0], s[1]); });
+  function trace(b) { forme(ctx, b[0] * W, b[1] * Hh, b[2] * W, b[3] * Hh, b[4]); }
+  verrier.baies.forEach(function (b) {
+    var x = b[0] * W, y = b[1] * Hh, w = b[2] * W, h = b[3] * Hh;
+    ctx.save(); trace(b); ctx.clip();
+    ctx.fillStyle = L; ctx.fillRect(x, y, w, h); // verre clair
+    var i = b.k != null ? IC[b.k] : null, c = i && P2[i.k];
+    if (c) {
+      var s = Math.min(w, h) * 0.84, sc = s / Math.max(c.vb[2], c.vb[3]);
+      ctx.translate(x + (w - s) / 2 - c.vb[0] * sc, y + (h - s) / 2 + (b[4] === "ogive" ? h * 0.08 : 0) - c.vb[1] * sc); ctx.scale(sc, sc);
+      ctx.globalCompositeOperation = "multiply"; c.p.forEach(function (q) { if (!q.pl) { ctx.fillStyle = q.f; ctx.fill(q.p); } });
+      ctx.globalCompositeOperation = "source-over"; ctx.fillStyle = "#1a0a14";
+      c.p.forEach(function (q) { if (q.pl) ctx.fill(q.p); });
+    }
+    ctx.restore();
+  });
+  // plomb en dernier (une baie voisine en couvrirait la moitié) ; l'or de la sélection, dessous, ne le masque pas
+  var sel = verrier.baies[verrier.sel];
+  if (sel && ctx.canvas.id === "vr-toile") { ctx.save(); trace(sel); ctx.clip(); ctx.strokeStyle = "#ffd27a"; ctx.lineWidth = Hh * 0.03; ctx.stroke(); ctx.restore(); }
+  ctx.strokeStyle = "#1a0a14"; ctx.lineWidth = Hh * 0.012; ctx.lineJoin = "round";
+  verrier.baies.forEach(function (b) { trace(b); ctx.stroke(); });
+  verrier.dessins++;
+}
+function construireVerrier() {
+  var cv = $("vr-toile"); if (!cv || !MOD.verrier) return;
+  var ctx = cv.getContext("2d"), res = $("vr-resultats"), et = $("vr-etat"), lx = 0.5, ly = 0.25, raf = 0, W = cv.width, Hh = cv.height;
+  function demander() { if (!raf) raf = requestAnimationFrame(function () { raf = 0; dessinerVerriere(ctx, W, Hh, lx * W, ly * Hh); }); }
+  function dire() { var b = verrier.baies[verrier.sel], i = b && b.k != null ? IC[b.k] : null; et.textContent = "Baie " + (verrier.sel + 1) + " sur " + verrier.baies.length + (i ? " ·\xa0«\xa0" + i.nom + "\xa0», " + pieces(i.n) : " ·\xa0vide : choisissez un vitrail"); }
+  function poser(n, i) {
+    var b = verrier.baies[n]; if (!b) return;
+    b.k = i ? i.k : null; dire();
+    if (!i) return demander();
+    traces(i, function (t) { if (t) compiler(i, t); demander(); });
+  }
+  function gabarit(nom) {
+    verrier.gabarit = GABARITS[nom] ? nom : "lancette"; verrier.sel = 0;
+    verrier.baies = GABARITS[verrier.gabarit].map(function (b, n) { var c = b.slice(); c.k = null; return c; });
+    D.querySelectorAll("[data-gabarit]").forEach(function (x) { x.setAttribute("aria-pressed", String(x.getAttribute("data-gabarit") === verrier.gabarit)); });
+    dire(); demander();
+  }
+  function harmonie() { // un vitrail et ses voisins d'empreinte
+    var a = remarquable(), l = [a.k].concat(a.cousins), n = 0;
+    while (l.length < verrier.baies.length && n++ < 30) { var c = IC[l[Math.floor(Math.random() * l.length)]].cousins; l.push(c[Math.floor(Math.random() * c.length)]); }
+    verrier.baies.forEach(function (b, n) { poser(n, IC[l[n % l.length]]); });
+  }
+  function chercher() { // recherche floue de la console
+    var q = $("vr-recherche").value.trim(), l = q ? S.chercher(q).map(function (r) { return r.o; }).filter(function (o) { return o.rel && !o.musique; }) : REM.map(function (k) { return IC[k]; });
+    res.innerHTML = l.slice(0, 48).map(function (i) { return mini("role=\"option\" aria-selected=\"false\" data-i=\"" + i.k + "\" aria-label=\"" + esc(i.nom) + "\" style=\"--c1:" + i.c1 + "\"", "<img src=\"" + esc(S.src(i)) + "\" alt=\"\" width=\"48\" height=\"48\" loading=\"lazy\">", "vr-res"); }).join("") ||
+      "<p>Aucun vitrail ne répond.</p>";
+  }
+  var tp = 0; $("vr-recherche").addEventListener("input", function () { clearTimeout(tp); tp = setTimeout(chercher, 140); });
+  res.addEventListener("click", function (e) {
+    var b = e.target.closest(".vr-res"); if (!b) return;
+    var i = IC[+b.getAttribute("data-i")]; poser(verrier.sel, i); etat.son = i; majCouleurs();
+    verrier.sel = (verrier.sel + 1) % verrier.baies.length; dire(); demander();
+  });
+  function baieA(e) { var r = cv.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height; for (var n = 0; n < verrier.baies.length; n++) { var b = verrier.baies[n]; if (x >= b[0] && x <= b[0] + b[2] && y >= b[1] && y <= b[1] + b[3]) return n; } return -1; }
+  cv.addEventListener("click", function (e) { var n = baieA(e); if (n >= 0) { verrier.sel = n; dire(); demander(); } });
+  cv.addEventListener("pointermove", function (e) { if (reduit()) return; var r = cv.getBoundingClientRect(); lx = (e.clientX - r.left) / r.width; ly = (e.clientY - r.top) / r.height; demander(); });
+  cv.addEventListener("keydown", function (e) {
+    var nb = verrier.baies.length;
+    if (/^Arrow/.test(e.key)) { e.preventDefault(); verrier.sel = (verrier.sel + (/Right|Down/.test(e.key) ? 1 : -1) + nb) % nb; dire(); demander(); }
+    else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); poser(verrier.sel, null); }
+    else if (e.key === "Enter") { e.preventDefault(); var f = res.querySelector(".vr-res"); if (f) f.focus(); }
+  });
+  D.querySelector(".verrier .segment").addEventListener("click", function (e) { var b = e.target.closest("[data-gabarit]"); if (b) { gabarit(b.getAttribute("data-gabarit")); harmonie(); } });
+  $("vr-hasard").addEventListener("click", harmonie);
+  $("vr-vider").addEventListener("click", function () { verrier.baies.forEach(function (b, n) { poser(n, null); }); });
+  $("vr-png").addEventListener("click", function () {
+    var c = D.createElement("canvas"); c.width = 1920; c.height = 1080;
+    dessinerVerriere(c.getContext("2d"), 1920, 1080, lx * 1920, ly * 1080);
+    c.toBlob(function (bl) {
+      if (!bl) { S.toast("Export impossible dans ce navigateur"); return; }
+      var a = D.createElement("a"); a.download = "verriere-vitralium.png"; a.href = URL.createObjectURL(bl); D.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000); verrier.exports++; S.toast("Verrière exportée : 1920 × 1080");
+    }, "image/png");
+  });
+  chercher();
+  var m = /^#i(\d+)$/.exec(location.hash);
+  gabarit("lancette"); harmonie();
+  if (m && S.icone("i" + m[1])) poser(0, S.icone("i" + m[1]));
+}
+
+/* Spectacle : dérive de voisin en voisin, 7 s chacun */
+var spectacle = E.spectacle = { ouvert: false, vues: 0, ouvrir: ouvrirSpectacle };
+var sp = null, spTimer = 0, spI = null, spPause = false, verrou = null;
+function ouvrirSpectacle(depuis) {
+  if (!MOD.spectacle) return;
+  if (!sp) {
+    sp = S.dialogue("spectacle", "sp-titre", "<div class=\"sp-scene\"><img class=\"sp-a\" alt=\"\"><img class=\"sp-b\" alt=\"\"><div class=\"sp-legende\"><h2 id=\"sp-titre\"></h2><p></p></div>" +
+      "<div class=\"sp-commandes\">" + mini("data-sp=\"-1\" aria-label=\"Précédente\"", "←") + mini("data-sp=\"pause\" aria-pressed=\"false\"", "❚❚ Pause") + mini("data-sp=\"1\" aria-label=\"Suivante\"", "→") + mini("", "✕ Fermer", "mini dlg-fermer") + "</div></div>", "spectacle");
+    sp.addEventListener("click", function (e) { var b = e.target.closest("[data-sp]"); if (!b) return; var v = b.getAttribute("data-sp"); if (v === "pause") { spPause = !spPause; b.setAttribute("aria-pressed", String(spPause)); b.textContent = spPause ? "▶ Reprendre" : "❚❚ Pause"; programmer(); } else suivante(+v); });
+    sp.addEventListener("keydown", function (e) { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); suivante(e.key === "ArrowRight" ? 1 : -1); } else if (e.key === " ") { e.preventDefault(); sp.querySelector("[data-sp=pause]").click(); } });
+    sp.addEventListener("ferme", function () { spectacle.ouvert = false; clearTimeout(spTimer); if (verrou) { verrou.release().catch(function () {}); verrou = null; } if (D.fullscreenElement) D.exitFullscreen().catch(function () {}); etat.plaque = null; majCouleurs(); });
+    D.addEventListener("fullscreenchange", function () { spectacle.pleinEcran = !!D.fullscreenElement; });
+  }
+  spectacle.ouvert = true; spI = null; S.ouvrirDlg(sp, depuis || D.activeElement);
+  try { if (sp.requestFullscreen && !reduit()) sp.requestFullscreen().catch(function () {}); } catch (e) { /* plein écran refusé : le dialogue occupe déjà l'écran */ }
+  if (navigator.wakeLock) navigator.wakeLock.request("screen").then(function (v) { verrou = v; }, function () { /* refusé */ });
+  suivante(1);
+}
+var spHist = [];
+function suivante(sens) {
+  var i;
+  if (sens < 0 && spHist.length > 1) { spHist.pop(); i = spHist.pop(); }
+  else if (spI && Math.random() < 0.75) { i = IC[spI.cousins[Math.floor(Math.random() * spI.cousins.length)]]; if (spHist.indexOf(i) >= 0) i = remarquable(); } // dérive par ressemblance
+  else i = remarquable();
+  spI = i; spHist.push(i); if (spHist.length > 50) spHist.shift();
+  var cur = sp.querySelector(".sp-scene img.vue"), nxt = sp.querySelector(".sp-scene img:not(.vue)"), z = 3; // vectoriel : net à toute taille
+  nxt.src = S.src(i); nxt.width = i.w * z; nxt.height = i.h * z; nxt.alt = i.nom;
+  nxt.style.setProperty("--dx", (Math.random() * 30 - 15).toFixed(0) + "px"); nxt.style.setProperty("--dy", (Math.random() * 20 - 10).toFixed(0) + "px");
+  nxt.classList.add("vue"); if (cur) cur.classList.remove("vue");
+  sp.querySelector("#sp-titre").textContent = i.nom;
+  sp.querySelector(".sp-legende p").textContent = S.strate(i) + " ·\xa0" + S.famille(i) + " ·\xa0" + pieces(i.n) + " ·\xa0n° " + i.num;
+  sp.style.setProperty("--c1", i.c1); sp.style.setProperty("--c2", i.c2);
+  etat.plaque = i; etat.son = i; majCouleurs(); spectacle.vues++;
+  programmer();
+}
+function programmer() { clearTimeout(spTimer); if (!spPause && spectacle.ouvert) spTimer = setTimeout(function () { suivante(1); }, 7000); }
+
+/* Salle d'écoute */
+function salleEcoute() {
+  D.querySelectorAll(".piste canvas").forEach(function (cv) { var s = S.son(cv.closest("[data-son]").getAttribute("data-son")); if (s) S.rosaceSon(cv, s); });
+  D.querySelectorAll(".onde[data-pics]").forEach(onde);
+  D.querySelectorAll(".piste audio").forEach(function (a) {
+    var p = a.closest(".piste"), s = S.son(a.getAttribute("data-son"));
+    var b = p.querySelector(".piste-jouer"), tps = p.querySelector(".piste-temps"), nom = b ? b.getAttribute("aria-label").replace(/^Écouter /, "") : "";
+    var lancer = function () { var pr = a.play(); if (pr && pr.catch) pr.catch(function () { S.toast("Lecture impossible : " + s.nom); }); };
+    a.addEventListener("play", function () { arreterTout(a); p.classList.add("joue"); suivre(a, s); if (b) { b.firstChild.textContent = "❚❚"; b.setAttribute("aria-label", "Pause " + nom); } });
+    ["pause", "ended"].forEach(function (ev) { a.addEventListener(ev, function () { p.classList.remove("joue"); S.rosaceSon(p.querySelector("canvas"), s); if (b) { b.firstChild.textContent = "▶"; b.setAttribute("aria-label", "Écouter " + nom); } }); });
+    if (b) b.addEventListener("click", function () { if (a.paused) lancer(); else a.pause(); });
+    var o = p.querySelector(".onde-cliquable"); o.setAttribute("data-son", s.id);
+    function allerA(f) { // position en fraction du morceau ; la durée arrive avec les métadonnées
+      var go = function () { a.currentTime = Math.max(0, Math.min(1, f)) * a.duration; lancer(); };
+      if (a.duration) go(); else { a.preload = "metadata"; a.addEventListener("loadedmetadata", go, { once: true }); a.load(); }
+    }
+    o.addEventListener("click", function (e) { var r = o.getBoundingClientRect(); allerA((e.clientX - r.left) / r.width); });
+    o.addEventListener("keydown", function (e) { if (!/^Arrow(Left|Right)$/.test(e.key)) return; e.preventDefault(); var d = a.duration || s.d; allerA((a.currentTime + (e.key === "ArrowRight" ? 5 : -5)) / d); });
+    a.addEventListener("timeupdate", function () {
+      if (!a.duration) return;
+      o.style.setProperty("--prog", (a.currentTime / a.duration).toFixed(4)); o.setAttribute("aria-valuenow", Math.round(a.currentTime / a.duration * 100));
+      if (tps) tps.textContent = mmss(a.currentTime) + " / " + mmss(a.duration);
+    });
+  });
+}
+
+/* Vitrail du jour (change chaque jour sans régénérer) */
+function duJour() {
+  var z = $("icone-du-jour"); if (!z || !MOD.du_jour) return;
+  var j0 = new Date(new Date().getFullYear(), 0, 0), k = Math.floor((new Date() - j0) / 864e5) % REM.length, i = IC[REM[k]];
+  z.innerHTML = carteIcone(i, 0) + "<p class=\"intro\" id=\"jour-desc\">" + esc(decrire(i)) + "</p>";
+  E.duJour = { id: i.id, indice: k };
+}
+
+/* Héros */
+var plaqueE = E.plaque = { icone: null, changements: 0 };
+function blocHero() {
+  var z = $("zone-plaque"), img = $("hero-icone"); if (!z || !img) return;
+  var etq = D.querySelector(".bloc-etiquette");
+  function suivant() {
+    var i = remarquable(); etat.plaque = i; plaqueE.icone = i.id; plaqueE.changements++;
+    img.hidden = false; img.src = S.src(i); img.width = 192; img.height = 192;
+    img.classList.remove("coulee"); void img.offsetWidth; if (!reduit()) img.classList.add("coulee");
+    if (etq) etq.textContent = "«\xa0" + i.nom + "\xa0» ·\xa0" + pieces(i.n); majCouleurs();
+  }
+  suivant(); if (!reduit()) setInterval(function () { if (!D.hidden && !etat.veille) suivant(); }, 9000);
+  if (!reduit() && !H.classList.contains("palier-2")) { z.classList.add("chaleur"); plaqueE.chaleur = true; } // air chaud du couchant (filtre #chaleur) sur le remplage, jamais sur un texte
+}
+
+/* Caméléon : les couleurs du vitrail au centre de l'écran */
+function cameleon() {
+  var t = 0;
+  function centre() {
+    t = 0; var best = null, bd = 1e9, cy = innerHeight / 2;
+    D.querySelectorAll("main .icone[data-i], main .piste[data-son]").forEach(function (e) { var r = e.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) return; var d = Math.abs(r.top + r.height / 2 - cy); if (d < bd) { bd = d; best = e; } });
+    var hero = $("zone-plaque"), rh = hero && hero.getBoundingClientRect();
+    if (vision.ouvert || PAGE === "verrier") return majCouleurs();
+    etat.son = rh && rh.bottom > cy * 0.6 ? null : best ? (best.hasAttribute("data-i") ? IC[+best.getAttribute("data-i")] : S.son(best.getAttribute("data-son"))) : null;
+    majCouleurs();
+  }
+  addEventListener("scroll", function () { if (!t) t = setTimeout(centre, 250); }, { passive: true });
+  centre();
+}
+
+/* Révélations, compteurs, barre de lecture (repli), décodage */
+function revelations() {
+  var cibles = D.querySelectorAll(".revele"), vu = function (c) { c.classList.add("vu"); };
+  if (!CAP.defilement || !H.classList.contains("cap-defilement")) {
+    if (!("IntersectionObserver" in window) || reduit()) cibles.forEach(vu);
+    else {
+      H.classList.add("js-revele");
+      var io = new IntersectionObserver(function (es) { es.forEach(function (e) { if (e.isIntersecting) { vu(e.target); io.unobserve(e.target); } }); }, { threshold: 0.08 });
+      cibles.forEach(function (c) { io.observe(c); });
+    }
+    var barre = $("barre-lecture"), raf = 0;
+    if (barre && !(window.CSS && CSS.supports("animation-timeline: scroll()"))) addEventListener("scroll", function () { if (!raf) raf = requestAnimationFrame(function () { raf = 0; var h = D.documentElement.scrollHeight - innerHeight; barre.style.setProperty("--p", h > 0 ? (scrollY / h).toFixed(4) : 0); }); }, { passive: true });
+  } else cibles.forEach(vu);
+  var cpt = D.querySelectorAll("[data-compte]");
+  if (!reduit() && "IntersectionObserver" in window) {
+    var io2 = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        if (!e.isIntersecting) return; io2.unobserve(e.target);
+        var el = e.target, fin = +el.getAttribute("data-compte"), t0 = performance.now();
+        (function pas(t) { var u = Math.min(1, (t - t0) / 1100), v = Math.round(fin * (1 - Math.pow(1 - u, 3))); el.textContent = v.toLocaleString("fr-FR"); if (u < 1) requestAnimationFrame(pas); })(t0);
+      });
+    });
+    cpt.forEach(function (c) { io2.observe(c); });
+  } else cpt.forEach(function (c) { c.textContent = (+c.getAttribute("data-compte")).toLocaleString("fr-FR"); });
+  var lettres = D.querySelectorAll(".titre-cinetique .l").length;
+  E.decodage = { fini: reduit(), duree: lettres * 45 + 900 };
+  setTimeout(function () { E.decodage.fini = true; }, reduit() ? 0 : lettres * 45 + 950);
+}
+
+/* Allumage « coulée de lumière », une fois par session */
+E.allumage = { joue: false, vu: false };
+function allumage() {
+  if (PAGE !== "accueil" || !MOD.allumage || reduit()) return;
+  var deja = null; try { deja = sessionStorage.getItem("allumage"); sessionStorage.setItem("allumage", "1"); } catch (e) { deja = "1"; }
+  if (deja) return;
+  var nb = IC.length;
+  var a = D.createElement("div"); a.id = "allumage"; a.setAttribute("aria-hidden", "true"); a.innerHTML = "<i class=\"al-lancette\"></i><p>LUMIÈRE ·\xa0<span>0</span> / " + nb + " VITRES</p>";
+  D.body.appendChild(a); E.allumage.joue = true; E.allumage.vu = true;
+  var spn = a.querySelector("span"), t0 = performance.now();
+  function fin() { if (!a.isConnected) return; a.remove(); E.allumage.joue = false; D.removeEventListener("keydown", fin); D.removeEventListener("pointerdown", fin); }
+  (function pas(t) { var u = Math.min(1, (t - t0) / 850); spn.textContent = Math.round(nb * u); if (u < 1 && a.isConnected) requestAnimationFrame(pas); })(t0);
+  setTimeout(fin, 1300); D.addEventListener("keydown", fin); D.addEventListener("pointerdown", fin);
+  E.allumage.finir = fin;
+}
+
+/* Veille « nocturne » (75 s sans action) */
+var veille = E.veille = { active: false };
+function initVeille() {
+  if (PAGE !== "accueil" || !MOD.veille) { veille.lancer = function () {}; veille.arreter = function () {}; return; }
+  var minut = 0, tour = 0, bulles = null, avant = null, i0 = 0;
+  function armer() { clearTimeout(minut); if (!reduit()) minut = setTimeout(function () { if (!D.hidden && !D.querySelector("dialog[open]") && !(D.activeElement && D.activeElement.matches("input, textarea, select"))) lancer(); else armer(); }, 75000); }
+  function lancer() {
+    if (veille.active || reduit()) return;
+    veille.active = true; etat.veille = 1; avant = { y: scrollY, amb: S.ambianceActive() }; H.classList.add("veille");
+    bulles = D.createElement("div"); bulles.id = "veille-bulles"; bulles.setAttribute("aria-hidden", "true");
+    for (var n = 0; n < 18; n++) { var i = remarquable(); bulles.innerHTML += "<img src=\"" + esc(S.src(i)) + "\" alt=\"\" style=\"--x:" + (Math.random() * 94).toFixed(1) + "vw;--t:" + (14 + Math.random() * 16).toFixed(1) + "s;--d:-" + (Math.random() * 20).toFixed(1) + "s;--z:" + (0.5 + Math.random()).toFixed(2) + "\">"; }
+    D.body.appendChild(bulles);
+    var A = window.AMBIANCES;
+    function pas() {
+      var i = remarquable(); etat.plaque = i; majCouleurs();
+      if (A && A.ordre.length) window.appliquerAmbiance(A.ordre[i0++ % A.ordre.length], avant.amb[1]);
+      D.dispatchEvent(new CustomEvent("ambiance"));
+    }
+    pas(); tour = setInterval(pas, 7000);
+    setTimeout(function () { ["mousemove", "keydown", "pointerdown", "touchstart", "wheel"].forEach(function (ev) { D.addEventListener(ev, arreter, { once: true, capture: true }); }); }, 300);
+  }
+  function arreter() {
+    if (!veille.active) return;
+    veille.active = false; etat.veille = 0; clearInterval(tour); H.classList.remove("veille"); if (bulles) bulles.remove();
+    window.appliquerAmbiance(avant.amb[0], avant.amb[1]); D.dispatchEvent(new CustomEvent("ambiance"));
+    scrollTo({ top: avant.y, behavior: "instant" }); armer();
+  }
+  veille.lancer = lancer; veille.arreter = arreter;
+  ["mousemove", "keydown", "pointerdown", "scroll", "touchstart"].forEach(function (ev) { addEventListener(ev, function () { if (!veille.active) armer(); }, { passive: true }); });
+  armer();
+}
+
+/* Garde-fou de fluidité (paliers P0 → P3, hystérésis) */
+var gardeFou = { palier: 0, ips: 60, simule: null, actif: S.lire("garde-fou") !== "non" };
+E.simuler = function (ips) { gardeFou.simule = ips; };
+Object.defineProperty(E, "palier", { get: function () { return gardeFou.palier; } });
+E.gardeFou = gardeFou;
+function poserPalier(p) {
+  gardeFou.palier = p;
+  H.classList.toggle("palier-1", p === 1); H.classList.toggle("palier-2", p >= 2); H.classList.toggle("effets-reduits", p >= 3);
+  D.dispatchEvent(new CustomEvent("palier", { detail: p }));
+}
+function surveiller() {
+  if (!gardeFou.actif) return;
+  if ((navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || (navigator.deviceMemory && navigator.deviceMemory <= 4)) poserPalier(2);
+  var images = [], haut = 0, bas = 0;
+  (function boucle(t) {
+    if (!D.hidden) {
+      images.push(t); while (images.length && t - images[0] > 2000) images.shift();
+      var ips = gardeFou.simule != null ? gardeFou.simule : images.length > 10 ? (images.length - 1) / ((t - images[0]) / 1000) : 60;
+      gardeFou.ips = ips;
+      if (images.length > 20 || gardeFou.simule != null) {
+        if (ips < 50) { haut = 0; if (!bas) bas = t; if (t - bas > 2000 && gardeFou.palier < 3) { poserPalier(gardeFou.palier + 1); images = []; bas = t; } } // 2 s sous 50 i/s
+        else if (ips > 58) { bas = 0; if (!haut) haut = t; if (t - haut > 6000 && gardeFou.palier > 0) { poserPalier(gardeFou.palier - 1); haut = 0; } }
+        else haut = bas = 0;
+      }
+    }
+    requestAnimationFrame(boucle);
+  })(performance.now());
+}
+
+/* Clics délégués : ouvrir une fiche */
+D.addEventListener("click", function (e) {
+  var o = e.target.closest && e.target.closest("[data-ouvrir]");
+  if (o && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); ouvrirVision(+o.getAttribute("data-ouvrir"), o); }
+});
+function ancre() {
+  var id = location.hash.slice(1); if (!/^i\d+$/.test(id) || !S.icone(id) || PAGE === "verrier") return;
+  var c = $(id); if (c) c.scrollIntoView({ block: "center", behavior: "instant" });
+  ouvrirVision(id, c && c.querySelector("[data-ouvrir]"));
+}
+addEventListener("hashchange", ancre);
+
+function init() {
+  revelations(); allumage(); surveiller();
+  blocHero(); duJour(); construireMur(); construireCarte(); construireRosace(); construireVerrier(); salleEcoute(); initVeille(); cameleon(); lireDistant();
+  var page = H.getAttribute("data-icone-page"); if (page && !etat.son) { etat.son = IC[+page]; majCouleurs(); }
+  ancre();
+}
+if (D.readyState === "loading") D.addEventListener("DOMContentLoaded", init); else init();
+})();

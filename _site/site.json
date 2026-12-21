@@ -1,0 +1,22 @@
+{
+ "id": "320_Curseurs_SVG",
+ "titre": "Vitralium — 320 vitraux du couchant",
+ "date": "2026-12-21",
+ "medias": 333,
+ "types": [
+  "icônes",
+  "svg",
+  "images",
+  "audio",
+  "musique"
+ ],
+ "apercu": "_site/apercu.jpg",
+ "curseur": {
+  "forme": "lancette gothique (arc brisé) de 30 px faite de 3 vitres sous plomb, qui s'incline selon la vitesse",
+  "centre": "disque solaire de 6 px or #ffd27a cerclé de plomb #1a0a14 puis de crème #fff4e6, exactement sur le point visé",
+  "couleur": "les 3 vitres prennent les vraies couleurs de verre de l'icône survolée (par aire mesurée) ; ailleurs, la lumière du couchant à la hauteur du pointeur (or → corail → violet)",
+  "trainee": "lumière portée : taches elliptiques colorées posées tous les 18 px, étirées à l'opposé du soleil, qui pâlissent (canvas, 160 max)",
+  "survol": "sertissage : un plomb se dessine autour de la carte visée + reflet du couchant + télémétrie « ◈ Contempler · nom · n pièces · #couleur »",
+  "clic": "éclat de soleil : anneau de lumière dans le shader + 8 à 14 losanges de verre colorés qui montent en tournoyant comme des braises"
+ }
+}
