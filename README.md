@@ -145,7 +145,7 @@ Le banc est dans `_site/tests/`, **qui n'est pas sur GitHub** : il se lance depu
 Prérequis : **Node 22+** (WebSocket natif) et **Chrome** installé dans `C:\Program Files\Google\Chrome\Application\chrome.exe` (chemin fixé dans `cdp.mjs`).
 
 ```
-node _site/tests/banc.mjs tout          # ou : socle, modules, reduit, contraste, optique, perf, a11y, horsligne, capacites
+node _site/tests/banc.mjs tout          # ou : socle, modules, reduit, contraste, optique, perf, a11y, horsligne, retouches, capacites
 node _site/tests/fumee.mjs              # erreurs JS sur chaque gabarit de page
 node _site/tests/vues.mjs               # captures de contrôle (préfixe j-)
 node _site/tests/capacites.mjs          # relevé des capacités, réécrit _site/capacites.json
